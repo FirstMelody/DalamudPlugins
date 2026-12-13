@@ -23,6 +23,6 @@ https://raw.githubusercontent.com/FirstMelody/DalamudPlugins/main/pluginmaster.j
 
 ## 索引更新
 
-[同步工作流](https://github.com/FirstMelody/DalamudPlugins/actions/workflows/sync.yml) 每半小时检查一次已上架的版本，也可手动触发。安装包由各插件自己的 GitHub Releases 提供。
+[新源](https://github.com/FirstMelody/DalamudPlugins/actions/workflows/sync.yml) 和[兼容旧源](https://github.com/FirstMelody/LithiumXIV/actions/workflows/sync-feed.yml) 每半小时分别检查一次已上架的版本，也可手动触发。GitHub 的任务调度与缓存可能让两个地址短暂显示不同版本。安装包由各插件自己的 GitHub Releases 提供。
 
-插件发布流程继续更新 [原有发布清单](https://github.com/FirstMelody/LithiumXIV/blob/main/repo.json)。同步时核对版本、下载地址和发布资产。索引有变更时，下载对应安装包，校验 SHA-256 及包内清单。校验失败时保留上次通过的索引。
+两个源都直接读取 [LithiumXIV](https://github.com/FirstMelody/LithiumXIV/blob/main/repo.json) 和 [SodiumXIV](https://github.com/FirstMelody/SodiumXIV/blob/main/repo.json) 各自的发布记录。同步时核对版本、下载地址和发布资产。索引有变更时，下载对应安装包，校验 SHA-256 及包内清单。校验失败时保留上次通过的索引。

@@ -1,4 +1,5 @@
 """Publish only versions explicitly listed by the plugin release pipeline."""
+import argparse
 import base64
 import hashlib
 import json
@@ -65,18 +66,33 @@ def validate(name, entry, previous):
                     raise ValueError(f"Package mismatch for {name}: {field}")
 
 
-def main():
-    source = github("repos/FirstMelody/LithiumXIV/contents/repo.json?ref=main")
-    current = catalog(json.loads(base64.b64decode(source["content"])))
-    old = catalog(json.loads(INDEX.read_bytes())) if INDEX.exists() else {}
+def approved():
+    # Each publisher writes only its own repository. The Lithium index also
+    # serves legacy users, so its copy of Sodium must never override the publisher.
+    entries = []
+    for name in PLUGINS:
+        source = github(f"repos/FirstMelody/{name}/contents/repo.json?ref=main")
+        items = json.loads(base64.b64decode(source["content"]))
+        if not isinstance(items, list):
+            raise ValueError(f"Expected an array from {name}")
+        item, = [entry for entry in items if entry["InternalName"] == name]
+        entries.append(item)
+    return catalog(entries)
+
+
+def main(index=INDEX):
+    current = approved()
+    old = catalog(json.loads(index.read_bytes())) if index.exists() else {}
     for name in PLUGINS:
         validate(name, current[name], old.get(name))
         print(name, current[name]["AssemblyVersion"])
     if old != current:
         output = [current[name] for name in PLUGINS]
-        INDEX.write_text(json.dumps(output, indent=2, ensure_ascii=False) + "\n",
+        index.write_text(json.dumps(output, indent=2, ensure_ascii=False) + "\n",
                          encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--index", type=Path, default=INDEX)
+    main(parser.parse_args().index)
