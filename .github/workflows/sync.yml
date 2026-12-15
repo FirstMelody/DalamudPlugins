@@ -1,6 +1,8 @@
 name: Sync Dalamud plugins
 
 on:
+  repository_dispatch:
+    types: [plugin-release]
   schedule:
     - cron: '13,43 * * * *'
   workflow_dispatch:
