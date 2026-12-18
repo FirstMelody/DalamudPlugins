@@ -10,16 +10,50 @@ import tempfile
 from zipfile import ZipFile
 
 INDEX = Path(__file__).with_name("pluginmaster.json")
-PLUGINS = ("LithiumXIV", "SodiumXIV")
+SPECS = {
+    "LithiumXIV": {
+        "repo": "LithiumXIV",
+        "source": "repo.json",
+        "tag_parts": 3,
+        "asset": "LithiumXIV.zip",
+    },
+    "SodiumXIV": {
+        "repo": "SodiumXIV",
+        "source": "repo.json",
+        "tag_parts": 3,
+        "asset": "SodiumXIV.zip",
+    },
+    "vnavmesh": {
+        "repo": "NavexBridge",
+        "source": "release:pluginmaster.json",
+        "tag_parts": 4,
+        "asset": "NavexBridge-{version}.zip",
+    },
+}
+PLUGINS = tuple(SPECS)
 
 
 def github(path):
     return json.loads(subprocess.check_output(["gh", "api", path]))
 
 
+def download(url, dest):
+    subprocess.run(
+        ["curl", "-fsSL", "--retry", "2", "--max-time", "180", "--proto", "=https", "-o", str(dest), url],
+        check=True,
+    )
+
+
+def verify_asset(path, asset, label):
+    with path.open("rb") as f:
+        digest = "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
+    if digest != asset["digest"] or path.stat().st_size != asset["size"]:
+        raise ValueError(f"Asset hash or size mismatch for {label}")
+
+
 def version(item):
     value = item["AssemblyVersion"]
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+\.0", value):
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", value):
         raise ValueError(f"Unexpected assembly version {value}")
     return tuple(map(int, value.split(".")))
 
@@ -32,18 +66,22 @@ def catalog(entries):
 
 
 def validate(name, entry, previous):
+    spec = SPECS[name]
     number = version(entry)
+    if spec["tag_parts"] == 3 and number[3] != 0:
+        raise ValueError(f"Unexpected assembly version {entry['AssemblyVersion']}")
     if previous and number < version(previous):
         raise ValueError(f"Refusing rollback of {name}")
-    repo = f"FirstMelody/{name}"
-    tag = "v" + ".".join(map(str, number[:3]))
-    url = f"https://github.com/{repo}/releases/download/{tag}/{name}.zip"
+    repo = f"FirstMelody/{spec['repo']}"
+    tag = "v" + ".".join(map(str, number[:spec["tag_parts"]]))
+    asset_name = spec["asset"].format(version=entry["AssemblyVersion"])
+    url = f"https://github.com/{repo}/releases/download/{tag}/{asset_name}"
     if (entry["DownloadLinkInstall"] != url or entry["DownloadLinkUpdate"] != url
             or entry["RepoUrl"] != f"https://github.com/{repo}"
             or entry["InternalName"] != name or entry["Name"] != name):
         raise ValueError(f"Unexpected source for {name}")
     release = github(f"repos/{repo}/releases/tags/{tag}")
-    asset, = [a for a in release["assets"] if a["name"] == name + ".zip"]
+    asset, = [a for a in release["assets"] if a["name"] == asset_name]
     if (release["draft"] or release["tag_name"] != tag or asset["state"] != "uploaded"
             or asset["browser_download_url"] != url):
         raise ValueError(f"Unpublished asset for {name}")
@@ -51,12 +89,8 @@ def validate(name, entry, previous):
         return
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp) / "plugin.zip"
-        subprocess.run(["curl", "-fsSL", "--retry", "2", "--max-time", "180",
-                        "--proto", "=https", "-o", str(path), url], check=True)
-        with path.open("rb") as f:
-            digest = "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
-        if digest != asset["digest"] or path.stat().st_size != asset["size"]:
-            raise ValueError(f"Asset hash or size mismatch for {name}")
+        download(url, path)
+        verify_asset(path, asset, name)
         with ZipFile(path) as package:
             manifest = json.loads(package.read(name + ".json"))
             if package.getinfo(name + ".dll").file_size == 0:
@@ -66,13 +100,34 @@ def validate(name, entry, previous):
                     raise ValueError(f"Package mismatch for {name}: {field}")
 
 
+def fetch_items(name, spec):
+    repo = f"FirstMelody/{spec['repo']}"
+    if spec["source"] == "repo.json":
+        source = github(f"repos/{repo}/contents/repo.json?ref=main")
+        return json.loads(base64.b64decode(source["content"]))
+    if spec["source"].startswith("release:"):
+        asset_name = spec["source"].split(":", 1)[1]
+        release = github(f"repos/{repo}/releases/latest")
+        if release.get("draft"):
+            raise ValueError(f"Unpublished release for {name}")
+        asset, = [a for a in release["assets"] if a["name"] == asset_name]
+        if asset["state"] != "uploaded":
+            raise ValueError(f"Unpublished manifest asset for {name}")
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / asset_name
+            download(asset["browser_download_url"], path)
+            if asset.get("digest"):
+                verify_asset(path, asset, name)
+            return json.loads(path.read_bytes())
+    raise ValueError(f"Unsupported source for {name}: {spec['source']}")
+
+
 def approved():
     # Each publisher writes only its own repository. The Lithium index also
     # serves legacy users, so its copy of Sodium must never override the publisher.
     entries = []
-    for name in PLUGINS:
-        source = github(f"repos/FirstMelody/{name}/contents/repo.json?ref=main")
-        items = json.loads(base64.b64decode(source["content"]))
+    for name, spec in SPECS.items():
+        items = fetch_items(name, spec)
         if not isinstance(items, list):
             raise ValueError(f"Expected an array from {name}")
         item, = [entry for entry in items if entry["InternalName"] == name]
