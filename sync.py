@@ -29,8 +29,17 @@ SPECS = {
         "tag_parts": 4,
         "asset": "NavexBridge-{version}.zip",
     },
+    "MappingTheRealm": {
+        "repo": "NavexBridge",
+        "source": "release:pluginmaster.json",
+        "tag_prefix": "mtr-v",
+        "tag_parts": 4,
+        "asset": "NavexBridge-MTR-{version}.zip",
+    },
 }
 PLUGINS = tuple(SPECS)
+# The legacy three-entry index remains valid until the first MTR release.
+LEGACY = set(PLUGINS) - {"MappingTheRealm"}
 
 
 def github(path):
@@ -60,7 +69,7 @@ def version(item):
 
 def catalog(entries):
     items = {entry["InternalName"]: entry for entry in entries}
-    if len(items) != len(entries) or set(items) != set(PLUGINS):
+    if len(items) != len(entries) or set(items) not in (LEGACY, set(PLUGINS)):
         raise ValueError("Unexpected, missing or duplicate plugin")
     return items
 
@@ -73,7 +82,7 @@ def validate(name, entry, previous):
     if previous and number < version(previous):
         raise ValueError(f"Refusing rollback of {name}")
     repo = f"FirstMelody/{spec['repo']}"
-    tag = "v" + ".".join(map(str, number[:spec["tag_parts"]]))
+    tag = spec.get("tag_prefix", "v") + ".".join(map(str, number[:spec["tag_parts"]]))
     asset_name = spec["asset"].format(version=entry["AssemblyVersion"])
     url = f"https://github.com/{repo}/releases/download/{tag}/{asset_name}"
     if (entry["DownloadLinkInstall"] != url or entry["DownloadLinkUpdate"] != url
@@ -126,11 +135,19 @@ def approved():
     # Each publisher writes only its own repository. The Lithium index also
     # serves legacy users, so its copy of Sodium must never override the publisher.
     entries = []
+    sources = {}
     for name, spec in SPECS.items():
-        items = fetch_items(name, spec)
+        # Both bridges must see the same release, including during publication.
+        key = spec["repo"], spec["source"]
+        if key not in sources:
+            sources[key] = fetch_items(name, spec)
+        items = sources[key]
         if not isinstance(items, list):
             raise ValueError(f"Expected an array from {name}")
-        item, = [entry for entry in items if entry["InternalName"] == name]
+        matches = [entry for entry in items if entry["InternalName"] == name]
+        if name == "MappingTheRealm" and not matches:
+            continue
+        item, = matches
         entries.append(item)
     return catalog(entries)
 
@@ -138,11 +155,13 @@ def approved():
 def main(index=INDEX):
     current = approved()
     old = catalog(json.loads(index.read_bytes())) if index.exists() else {}
-    for name in PLUGINS:
+    if old.keys() - current.keys():
+        raise ValueError("Refusing to remove a published plugin")
+    for name in current:
         validate(name, current[name], old.get(name))
         print(name, current[name]["AssemblyVersion"])
     if old != current:
-        output = [current[name] for name in PLUGINS]
+        output = [current[name] for name in PLUGINS if name in current]
         index.write_text(json.dumps(output, indent=2, ensure_ascii=False) + "\n",
                          encoding="utf-8", newline="\n")
 
